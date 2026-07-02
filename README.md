@@ -1,21 +1,29 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# بازی پرش توپ (Bounce) 🏀✨
 
-# Run and deploy your AI Studio app
+[![Android CI Build](https://github.com/miladmousaei1377-cmyk/Bounce/actions/workflows/build.yml/badge.svg)](https://github.com/miladmousaei1377-cmyk/Bounce/actions)
 
-This contains everything you need to run your app locally.
+یک بازی هیجان‌انگیز، چالش‌برانگیز و مبتنی بر شبیه‌ساز فیزیک و زمان‌بندی دقیق که با استک مدرن **Kotlin + Jetpack Compose** برای پلتفرم اندروید توسعه یافته است.
 
-View your app in AI Studio: https://ai.studio/apps/3b00ffd9-9b77-4cd6-9de6-39cf2012c5f7
+---
 
-## Run Locally
+## 🎨 ویژگی‌های برجسته بازی
 
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+*   **۱۵ مرحله دست‌ساز منحصربه‌فرد**: از مراحل ابتدایی بسیار ساده تا مراحل چالش‌برانگیز پیشرفته شامل سکوهای چرخنده، متحرک دایره‌ای، ناپدیدشونده، باد جانبی شدید، هدف نهایی متحرک و مناطق ممنوعه!
+*   **سیستم تولید رویه‌ای (Procedural Generation)**: پس از گذراندن ۱۵ مرحله اصلی، مراحل بی‌نهایت به صورت تصادفی با تضمین صددرصدی حل‌پذیری فیزیکی ساخته می‌شوند!
+*   **پیش‌نمایش مسیر پرتاب فیزیکی (Trajectory Preview)**: کشیدن انگشت مسیر حرکت سهموی و برخورد توپ را تحت تأثیر جاذبه و باد جانبی به صورت دقیق و نقطه‌چین شبیه‌سازی می‌کند.
+*   **محیط کاملاً فارسی و راست‌چین (RTL)**: همراه با فونت زیبا و خوانای **وزیرمتن (Vazirmatn)** و بومی‌سازی تمام بخش‌ها.
+*   **کنترل صوتی و ذخیره خودکار**: قابلیت بی‌صدا کردن بازی و ذخیره بالاترین امتیازها و سطوح قفل‌گشایی شده با `SharedPreferences`.
+*   **افکت‌های بصری غنی و بازخورد لرزشی (Haptic Feedback)**: بازخورد لمسی در تمام برخوردهای حساس و پیروزی در مراحل.
 
+---
 
-1. Open Android Studio
-2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
+## 📥 چگونگی دانلود و نصب مستقیم فایل APK
+
+برای تجربه مستقیم بازی روی گوشی اندرویدی خود، بدون نیاز به کامپایل دستی پروژه‌، مراحل زیر را دنبال کنید:
+
+1.  به بالای همین صفحه رفته و روی تب **Actions** کلیک کنید.
+2.  آخرین اجرای موفق جریان‌کاری (**Workflow Run**) که با علامت تیک سبز مشخص شده است را انتخاب کنید.
+3.  به پایین صفحه بیایید تا بخش **Artifacts** را مشاهده کنید.
+4.  بر روی فایل فشرده **`bounce-v1.0-debug`** کلیک کنید تا دانلود شود.
+5.  پس از دانلود، فایل را از حالت فشرده خارج کرده و فایل `app-debug.apk` را روی گوشی خود نصب کنید.
+    *   *نکته: در صورت نیاز، گزینه «نصب از منابع ناشناس» (Install from Unknown Sources) را در تنظیمات گوشی فعال کنید.*

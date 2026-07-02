@@ -1,5 +1,5 @@
 {
-  "name": "Bounce Mini-Game",
+  "name": "بازی پرش توپ",
   "description": "An interactive physics bounce mini-game with rotating saws, moving platforms, and a collection bucket.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

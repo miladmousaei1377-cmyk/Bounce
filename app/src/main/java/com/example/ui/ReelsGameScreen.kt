@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -35,6 +36,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.LayoutDirection
+import android.content.Context
+import com.example.ui.theme.VazirmatnFontFamily
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +64,55 @@ fun ReelsGameScreen(
 ) {
     val coroutineScope = rememberCoroutineScope()
     val density = LocalDensity.current
+
+    val context = LocalContext.current
+    val sharedPrefs = remember { context.getSharedPreferences("BounceGamePrefs", Context.MODE_PRIVATE) }
+    var unlockedLevel by remember { mutableStateOf(sharedPrefs.getInt("unlocked_level", 1)) }
+    var bestScores by remember {
+        mutableStateOf(
+            (1..15).associateWith { lvl ->
+                sharedPrefs.getInt("best_score_level_$lvl", 0)
+            }
+        )
+    }
+
+    LaunchedEffect(unlockedLevel) {
+        if (engine.level < unlockedLevel) {
+            engine.level = unlockedLevel
+            engine.resetLevel()
+        }
+    }
+
+    LaunchedEffect(engine.currentGameState) {
+        if (engine.currentGameState == GameState.LEVEL_WON) {
+            val lvl = engine.level
+            val shots = engine.totalShots
+            val currentBest = bestScores[lvl] ?: 0
+            if (currentBest == 0 || shots < currentBest) {
+                sharedPrefs.edit().putInt("best_score_level_$lvl", shots).apply()
+                bestScores = bestScores + (lvl to shots)
+            }
+            if (lvl == unlockedLevel && unlockedLevel < 15) {
+                val nextLvl = unlockedLevel + 1
+                sharedPrefs.edit().putInt("unlocked_level", nextLvl).apply()
+                unlockedLevel = nextLvl
+            }
+        }
+    }
+
+    val haptic = LocalHapticFeedback.current
+    DisposableEffect(engine) {
+        engine.onHapticFeedback = {
+            try {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            } catch (e: Exception) {
+                // Graceful fallback
+            }
+        }
+        onDispose {
+            engine.onHapticFeedback = null
+        }
+    }
 
     // 60FPS Game loop timer using standard withFrameMillis
     LaunchedEffect(key1 = true) {
@@ -101,24 +159,31 @@ fun ReelsGameScreen(
                     }
                 }
         ) {
-            when (engine.currentScreen) {
-                ScreenState.LOADER -> {
-                    LoaderScreen(engine = engine, onLoadingComplete = {
-                        engine.currentScreen = ScreenState.MENU
-                    })
-                }
-                ScreenState.MENU -> {
-                    MenuScreen(engine = engine, onStartGame = {
-                        engine.currentScreen = ScreenState.PLAYING
-                    })
-                }
-                ScreenState.PLAYING -> {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                when (engine.currentScreen) {
+                    ScreenState.LOADER -> {
+                        LoaderScreen(engine = engine, onLoadingComplete = {
+                            engine.currentScreen = ScreenState.MENU
+                        })
+                    }
+                    ScreenState.MENU -> {
+                        MenuScreen(
+                            engine = engine,
+                            unlockedLevel = unlockedLevel,
+                            bestScores = bestScores,
+                            onUnlockedLevelChanged = { unlockedLevel = it },
+                            onBestScoresChanged = { bestScores = it },
+                            onStartGame = {
+                                engine.currentScreen = ScreenState.PLAYING
+                            }
+                        )
+                    }
+                    ScreenState.PLAYING -> {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .pointerInput(Unit) {
                                 // Tap interaction: click directly on the shooter to fire!
-                                // Shooter is located at x = screenWidth * 0.12f, y = screenHeight * 0.76f
                                 detectTapGestures { offset ->
                                     val launcherX = engine.screenWidth * 0.12f
                                     val launcherY = engine.screenHeight * 0.76f
@@ -126,10 +191,9 @@ fun ReelsGameScreen(
                                     val dy = offset.y - launcherY
                                     val dist = kotlin.math.sqrt(dx * dx + dy * dy)
                                     
-                                    if (dist < 150f) { // Touch target radius for the launcher: 150px
+                                    if (dist < 150f) { // Touch target radius for launcher
                                         engine.fireBall()
                                     } else {
-                                        // Tap elsewhere aims, but does not shoot
                                         val angleRad = kotlin.math.atan2(dy, dx)
                                         val angleDegrees = Math.toDegrees(angleRad.toDouble()).toFloat()
                                         engine.launcherAngle = angleDegrees.coerceIn(-135f, 5f)
@@ -168,7 +232,7 @@ fun ReelsGameScreen(
                                     text = "${engine.score}",
                                     color = Color(0xFF3E2723), // Dark wood brown / black
                                     fontSize = 24.sp,
-                                    fontWeight = FontWeight.Black,
+                                    fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.SansSerif,
                                     textAlign = TextAlign.Center
                                 )
@@ -185,27 +249,154 @@ fun ReelsGameScreen(
                             LevelLabelWithOutline(level = engine.level)
                         }
 
-                        // 3. BACK TO MENU BUTTON (TOP LEFT CORNER)
-                        IconButton(
-                            onClick = {
-                                engine.currentScreen = ScreenState.MENU
-                                GameSoundPlayer.playTone(440f, 150, "sine")
-                            },
+                        // WIND FORCE INDICATOR (TOP CENTER, BELOW LEVEL LABEL)
+                        if (engine.windX != 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 105.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = 0.65f)),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.TrendingFlat,
+                                            contentDescription = "Wind Direction",
+                                            tint = Color(0xFF00E676),
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .graphicsLayer(rotationZ = if (engine.windX > 0f) 0f else 180f)
+                                        )
+                                        Text(
+                                            text = "جریان هوا: ${if (engine.windX > 0f) "به راست" else "به چپ"} (${abs(engine.windX)})",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = VazirmatnFontFamily
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // SCORE & SHOTS HUD (TOP START / LEFT)
+                        Column(
                             modifier = Modifier
-                                .padding(16.dp)
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFEF5350)) // Elegant red back-to-menu button
-                                .border(2.dp, Color(0xFFC62828), CircleShape)
                                 .align(Alignment.TopStart)
-                                .testTag("back_to_menu_button")
+                                .padding(top = 110.dp, start = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Menu,
-                                contentDescription = "Main Menu",
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = 0.6f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.wrapContentSize()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "هدف نهایی: ${engine.score}",
+                                        color = Color(0xFFFFD600),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = VazirmatnFontFamily
+                                    )
+                                    Text(
+                                        text = "شات‌ها: ${engine.remainingShotsInLevel}/${engine.maxShotsInLevel}",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = VazirmatnFontFamily
+                                    )
+                                    val sequenceComplete = engine.platforms.filter { !it.isForbidden }.all { it.isHit }
+                                    Text(
+                                        text = if (sequenceComplete) "سبد باز است! 🔓" else "سکوها را فعال کنید 🔒",
+                                        color = if (sequenceComplete) Color(0xFF00E676) else Color(0xFFEF5350),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = VazirmatnFontFamily
+                                    )
+                                }
+                            }
+                        }
+
+                        // 3. BACK TO MENU, MUTE & PAUSE BUTTONS ROW (TOP START CORNER)
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    engine.currentScreen = ScreenState.MENU
+                                    engine.resetLevel()
+                                    GameSoundPlayer.playTone(440f, 150, "sine")
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEF5350)) // Elegant red back-to-menu button
+                                    .border(2.dp, Color(0xFFC62828), CircleShape)
+                                    .testTag("back_to_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Menu,
+                                    contentDescription = stringResource(id = com.example.R.string.menu_choose_level),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+
+                            var isMuted by remember { mutableStateOf(GameSoundPlayer.isMuted()) }
+                            IconButton(
+                                onClick = {
+                                    GameSoundPlayer.toggleMute()
+                                    isMuted = GameSoundPlayer.isMuted()
+                                    engine.isMuted = isMuted
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isMuted) Color(0xFF757575) else Color(0xFF00E676)) // Gray when muted, green when unmuted
+                                    .border(2.dp, if (isMuted) Color(0xFF424242) else Color(0xFF004D40), CircleShape)
+                                    .testTag("mute_unmute_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                    contentDescription = stringResource(id = if (isMuted) com.example.R.string.unmute else com.example.R.string.mute),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    engine.isPaused = !engine.isPaused
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF0288D1)) // Blue pause button
+                                    .border(2.dp, Color(0xFF01579B), CircleShape)
+                                    .testTag("pause_game_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (engine.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                    contentDescription = "Pause",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         }
 
                         // 4. RIGHT CONTROLS: Three Green Circular Buttons Stacked Vertically
@@ -219,8 +410,32 @@ fun ReelsGameScreen(
                                 onReplay = { engine.restartCurrentLevel() }
                             )
                         }
+
+                        // 6. GAME OVER OVERLAY
+                        if (engine.currentGameState == GameState.GAME_OVER) {
+                            GameOverOverlay(
+                                onRetry = { engine.restartCurrentLevel() },
+                                onExit = {
+                                    engine.currentScreen = ScreenState.MENU
+                                    engine.resetLevel()
+                                }
+                            )
+                        }
+
+                        // 7. PAUSE OVERLAY
+                        if (engine.isPaused) {
+                            PauseMenuOverlay(
+                                onResume = { engine.isPaused = false },
+                                onRestart = { engine.restartCurrentLevel() },
+                                onExit = {
+                                    engine.currentScreen = ScreenState.MENU
+                                    engine.resetLevel()
+                                }
+                            )
+                        }
                     }
                 }
+            }
             }
         }
     }
@@ -342,19 +557,33 @@ fun GamePlayfieldCanvas(engine: ReelsGameEngine) {
             )
         }
 
-        // I. DRAW AIMING DOTTED LINE FROM THE LAUNCHER
+        // I. DRAW AIMING DOTTED TRAJECTORY PARABOLA FROM THE LAUNCHER
         val launcherX = size.width * 0.12f
         val launcherY = size.height * 0.76f
         val angleRad = Math.toRadians(engine.launcherAngle.toDouble())
-        val targetX = (launcherX + cos(angleRad) * 200f).toFloat()
-        val targetY = (launcherY + sin(angleRad) * 200f).toFloat()
-        drawLine(
-            color = Color(0x9900E676),
-            start = Offset(launcherX, launcherY),
-            end = Offset(targetX, targetY),
-            strokeWidth = 6f,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(15f, 15f), 0f)
-        )
+        val speed = 25.5f + engine.level * 0.2f
+        
+        var currentX = launcherX
+        var currentY = launcherY
+        var currentVx = (speed * kotlin.math.cos(angleRad)).toFloat()
+        var currentVy = (speed * kotlin.math.sin(angleRad)).toFloat()
+        val gravity = 0.55f
+        val windX = engine.windX
+        
+        for (step in 1..40) {
+            currentVy += gravity
+            currentVx += windX * 0.05f
+            currentX += currentVx
+            currentY += currentVy
+            
+            if (step % 2 == 0) {
+                drawCircle(
+                    color = Color(0xCC00E676),
+                    radius = 4f,
+                    center = Offset(currentX, currentY)
+                )
+            }
+        }
 
         // J. DRAW PREVIEW BALL INSIDE THE CANNON
         val previewBallX = (launcherX + cos(angleRad) * 45f).toFloat()
@@ -667,7 +896,7 @@ private fun DrawScope.drawStarParticle(particle: Particle) {
 // Bold rounded Level indicator text with thick black border
 @Composable
 fun LevelLabelWithOutline(level: Int) {
-    val text = "LEVEL $level"
+    val text = stringResource(id = com.example.R.string.level_label, level)
     Box(contentAlignment = Alignment.Center) {
         // Outline shadow blocks
         val offsets = listOf(
@@ -680,7 +909,7 @@ fun LevelLabelWithOutline(level: Int) {
                 color = Color.Black,
                 fontSize = 38.sp,
                 fontWeight = FontWeight.Black,
-                fontFamily = FontFamily.SansSerif,
+                fontFamily = VazirmatnFontFamily,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.offset(dx.dp, dy.dp)
             )
@@ -692,7 +921,7 @@ fun LevelLabelWithOutline(level: Int) {
             color = Color.White,
             fontSize = 38.sp,
             fontWeight = FontWeight.Black,
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = VazirmatnFontFamily,
             textAlign = TextAlign.Center
         )
     }
@@ -714,7 +943,7 @@ fun BoxScope.RightControlsStack(engine: ReelsGameEngine) {
         // 1. Boost Arrow Up Button (straight arrow pointing up as in image)
         ControlIconButton(
             icon = Icons.Default.ArrowUpward,
-            contentDescription = "Wind Boost",
+            contentDescription = stringResource(id = com.example.R.string.hud_wind_boost),
             onClick = {
                 if (engine.activeBalls.isNotEmpty()) {
                     engine.activeBalls = engine.activeBalls.map { b ->
@@ -733,7 +962,7 @@ fun BoxScope.RightControlsStack(engine: ReelsGameEngine) {
         // 2. Apps/Grid / Platform Shuffler Button (grid of dots matching image)
         ControlIconButton(
             icon = Icons.Default.Apps,
-            contentDescription = "Shuffle platforms",
+            contentDescription = stringResource(id = com.example.R.string.hud_shuffle),
             onClick = {
                 engine.platforms.forEach { p ->
                     p.timeX = Random.nextFloat() * 15f
@@ -749,7 +978,7 @@ fun BoxScope.RightControlsStack(engine: ReelsGameEngine) {
         // 3. Reset Button (circular reload arrow)
         ControlIconButton(
             icon = Icons.Default.Refresh,
-            contentDescription = "Reset level",
+            contentDescription = stringResource(id = com.example.R.string.hud_reset),
             onClick = {
                 engine.restartCurrentLevel()
                 GameSoundPlayer.playTone(300f, 180, "sine")
@@ -789,113 +1018,7 @@ fun ControlIconButton(
 // Instagram Reels style sidebar metrics
 @Composable
 fun ReelsRightSidebar(engine: ReelsGameEngine) {
-    Column(
-        modifier = Modifier
-            .fillMaxHeight(0.55f)
-            .width(72.dp)
-            .padding(end = 12.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Spacer(modifier = Modifier.weight(1f))
-
-        // Bucket score countdown display badge
-        BucketScoreBadge(score = engine.score)
-
-        // Reels Like heart button (animated & interactive!)
-        var likedByUser by remember { mutableStateOf(false) }
-        var likeScale by remember { mutableStateOf(1f) }
-        val likeAnim = animateFloatAsState(
-            targetValue = likeScale,
-            animationSpec = spring(dampingRatio = Spring.DampingRatioHighBouncy, stiffness = Spring.StiffnessMedium)
-        )
-        ReelsSidebarMetric(
-            icon = if (likedByUser) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-            color = if (likedByUser) Color(0xFFFF2F6D) else Color.White,
-            label = formatCount(engine.likes),
-            scale = likeAnim.value,
-            onClick = {
-                likedByUser = !likedByUser
-                if (likedByUser) {
-                    engine.likes++
-                    likeScale = 1.4f
-                    GameSoundPlayer.playTone(587f, 90, "sine")
-                    engine.spawnSparkles(engine.screenWidth * 0.8f, engine.screenHeight * 0.45f, Color(0xFFFF2F6D), count = 10, type = "heart")
-                } else {
-                    engine.likes--
-                    likeScale = 1f
-                }
-            }
-        )
-        LaunchedEffect(likeScale) {
-            if (likeScale > 1f) {
-                delay(120)
-                likeScale = 1f
-            }
-        }
-
-        // Comments bubble button
-        ReelsSidebarMetric(
-            icon = Icons.Outlined.ModeComment,
-            color = Color.White,
-            label = formatCount(engine.comments),
-            onClick = {
-                engine.showCommentsSheet = true
-                GameSoundPlayer.playTone(480f, 70, "sine")
-            }
-        )
-
-        // Share button
-        ReelsSidebarMetric(
-            icon = Icons.Outlined.Share,
-            color = Color.White,
-            label = formatCount(engine.shares),
-            onClick = {
-                engine.shares++
-                GameSoundPlayer.playTone(520f, 80, "sine")
-                engine.spawnSparkles(engine.screenWidth / 2f, engine.screenHeight / 2f, Color.White, count = 20)
-            }
-        )
-
-        // Bookmark button
-        var savedByUser by remember { mutableStateOf(false) }
-        ReelsSidebarMetric(
-            icon = if (savedByUser) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-            color = if (savedByUser) Color(0xFFFFD700) else Color.White,
-            label = formatCount(engine.saves),
-            onClick = {
-                savedByUser = !savedByUser
-                if (savedByUser) {
-                    engine.saves++
-                    GameSoundPlayer.playTone(620f, 100, "triangle")
-                } else {
-                    engine.saves--
-                }
-            }
-        )
-
-        // Audio mute toggle button
-        var isAudioMuted by remember { mutableStateOf(false) }
-        ReelsSidebarMetric(
-            icon = if (isAudioMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-            color = Color.White,
-            label = if (isAudioMuted) "Mute" else "Sound",
-            onClick = {
-                isAudioMuted = !isAudioMuted
-                GameSoundPlayer.toggleMute()
-            }
-        )
-
-        // Three dots Options
-        ReelsSidebarMetric(
-            icon = Icons.Default.MoreHoriz,
-            color = Color.White,
-            label = "",
-            onClick = {
-                GameSoundPlayer.playTone(400f, 60, "sine")
-            }
-        )
-    }
+    // No-op - removed Reels metrics HUD to keep only essential gameplay HUD
 }
 
 @Composable
@@ -981,101 +1104,7 @@ fun ReelsSidebarMetric(
 // Bottom Reels user caption details
 @Composable
 fun BottomProfileOverlay(engine: ReelsGameEngine, modifier: Modifier = Modifier) {
-    var expandedDescription by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = modifier
-            .padding(start = 16.dp, end = 80.dp, bottom = 28.dp)
-            .background(Color.Transparent),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Profile user and Follow button row
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Gradient user avatar circle with custom graphics
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(Color(0xFFFF4081), Color(0xFFFFEB3B), Color(0xFF00E676))
-                        )
-                    )
-                    .padding(3.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF263238)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "RG",
-                    color = Color(0xFF00E676),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-            }
-
-            // Username
-            Text(
-                text = "@ReelsGamer_Pro",
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                style = LocalTextStyle.current.copy(
-                    shadow = Shadow(Color.Black, Offset(1f, 1f), 3f)
-                )
-            )
-
-            // Follow button pill
-            Button(
-                onClick = {
-                    engine.isFollowing = !engine.isFollowing
-                    GameSoundPlayer.playTone(660f, 100, "sine")
-                },
-                shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (engine.isFollowing) Color.Gray.copy(alpha = 0.6f) else Color(0xFF00E676),
-                    contentColor = Color.Black
-                ),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                modifier = Modifier
-                    .height(28.dp)
-                    .testTag("follow_button")
-            ) {
-                Text(
-                    text = if (engine.isFollowing) "Following" else "Follow",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // Mini game captions & expandable text description
-        val fullCaption = "Can you beat Level ${engine.level}? 🎯 Match the oscillating slider disks in sequence to shoot the red ball directly into the heart collection bucket! 🔄 Shuffle platforms dynamically if you get stuck. #reels #satisfying #minigame #physics #bounce"
-
-        Column {
-            Text(
-                text = if (expandedDescription) fullCaption else fullCaption.take(75) + "...",
-                color = Color.White,
-                fontSize = 13.sp,
-                style = LocalTextStyle.current.copy(
-                    shadow = Shadow(Color.Black, Offset(1f, 1f), 3f)
-                )
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = if (expandedDescription) "See less" else "See more",
-                color = Color(0xFFB0BEC5),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clickable { expandedDescription = !expandedDescription }
-                    .testTag("expand_caption_btn")
-            )
-        }
-    }
+    // No-op - removed Reels caption details to keep UI streamlined and clean
 }
 
 // Custom interactive comments sheet modal
@@ -1085,143 +1114,7 @@ fun CommentsBottomSheet(
     onClose: () -> Unit,
     onAddComment: () -> Unit
 ) {
-    var newCommentText by remember { mutableStateOf("") }
-    val sampleComments = remember {
-        mutableStateListOf(
-            "This is so satisfying to watch! 😍" to "user_aesthetic",
-            "Level 3 was so hard, final timing is crazy! 😭" to "bounce_master",
-            "Insane physics on the last platform jump! 🔥" to "phys_coder",
-            "I love the pinwheels rotating, nice touch" to "vintage_vibes"
-        )
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.5f))
-            .clickable { onClose() },
-        contentAlignment = Alignment.BottomCenter
-    ) {
-        Card(
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.55f)
-                .clickable(enabled = false) {}, // prevent click-through closes
-            elevation = CardDefaults.cardElevation(defaultElevation = 16.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp)
-            ) {
-                // Comments sheet header title
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Comments ($commentsCount)",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    IconButton(onClick = onClose) {
-                        Icon(imageVector = Icons.Default.Close, contentDescription = "Close", tint = Color.White)
-                    }
-                }
-
-                Divider(color = Color.Gray.copy(alpha = 0.3f), modifier = Modifier.padding(vertical = 8.dp))
-
-                // Scrollable messages list
-                LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(sampleComments) { comment ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF37474F)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = comment.second.take(2).uppercase(),
-                                    color = Color(0xFF00E676),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "@" + comment.second,
-                                    color = Color.LightGray,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = comment.first,
-                                    color = Color.White,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Divider(color = Color.Gray.copy(alpha = 0.3f), modifier = Modifier.padding(vertical = 8.dp))
-
-                // Type/Add custom user comments bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = newCommentText,
-                        onValueChange = { newCommentText = it },
-                        placeholder = { Text("Add comment...", color = Color.Gray) },
-                        colors = TextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color(0xFF00E676),
-                            unfocusedIndicatorColor = Color.Gray
-                        ),
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("comment_input_field")
-                    )
-
-                    Button(
-                        onClick = {
-                            if (newCommentText.isNotBlank()) {
-                                sampleComments.add(newCommentText to "you")
-                                newCommentText = ""
-                                onAddComment()
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676)),
-                        modifier = Modifier.testTag("comment_submit_btn")
-                    ) {
-                        Text("Post", color = Color.Black, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-    }
+    // No-op - comments sheet not needed for pure gameplay experience
 }
 
 // Gorgeous Level Won modal dialog with score card statistics
@@ -1273,18 +1166,20 @@ fun LevelWonOverlay(
                 }
 
                 Text(
-                    text = "LEVEL COMPLETE!",
-                    fontSize = 22.sp,
+                    text = stringResource(id = com.example.R.string.level_won_title),
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Black,
                     color = Color(0xFF00E676),
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    fontFamily = VazirmatnFontFamily
                 )
 
                 Text(
-                    text = "Awesome performance! You have cleared Level $level with precision timing.",
+                    text = stringResource(id = com.example.R.string.level_won_desc, level),
                     fontSize = 14.sp,
                     color = Color.LightGray,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    fontFamily = VazirmatnFontFamily
                 )
 
                 Row(
@@ -1299,7 +1194,11 @@ fun LevelWonOverlay(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                         border = BorderStroke(1.dp, Color.White)
                     ) {
-                        Text("Replay", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = stringResource(id = com.example.R.string.level_won_replay),
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = VazirmatnFontFamily
+                        )
                     }
 
                     Button(
@@ -1309,7 +1208,12 @@ fun LevelWonOverlay(
                             .testTag("next_level_btn"),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676))
                     ) {
-                        Text("Next Level", color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = stringResource(id = com.example.R.string.level_won_next),
+                            color = Color.Black,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = VazirmatnFontFamily
+                        )
                     }
                 }
             }
@@ -1329,16 +1233,24 @@ private fun formatCount(count: Int): String {
 @Composable
 fun LoaderScreen(engine: ReelsGameEngine, onLoadingComplete: () -> Unit) {
     var progress by remember { mutableStateOf(0f) }
-    var statusText by remember { mutableStateOf("Initializing Game Engine...") }
+    
+    val initStr = stringResource(id = com.example.R.string.loader_initializing)
+    val physicsStr = stringResource(id = com.example.R.string.loader_loading_physics)
+    val calibratingStr = stringResource(id = com.example.R.string.loader_calibrating)
+    val targetsStr = stringResource(id = com.example.R.string.loader_setting_targets)
+    val audioStr = stringResource(id = com.example.R.string.loader_setting_audio)
+    val readyStr = stringResource(id = com.example.R.string.loader_ready)
+    
+    var statusText by remember { mutableStateOf(initStr) }
 
     LaunchedEffect(Unit) {
         val statuses = listOf(
-            "Initializing Game Engine...",
-            "Loading High-Fidelity Physics...",
-            "Calibrating Pinwheel Gears...",
-            "Setting Up Target Nodes...",
-            "Buffering Audio Buffers...",
-            "Ready to Roll!"
+            initStr,
+            physicsStr,
+            calibratingStr,
+            targetsStr,
+            audioStr,
+            readyStr
         )
         val duration = 2200f
         val steps = 50
@@ -1353,30 +1265,10 @@ fun LoaderScreen(engine: ReelsGameEngine, onLoadingComplete: () -> Unit) {
 
     Box(
         modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0F2027), Color(0xFF203A43), Color(0xFF2C5364))
-                )
-            ),
+            .fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .size(250.dp)
-                    .align(Alignment.TopCenter)
-                    .offset(y = 100.dp)
-                    .background(Color(0xFFFFD700).copy(alpha = 0.05f), CircleShape)
-            )
-            Box(
-                modifier = Modifier
-                    .size(200.dp)
-                    .align(Alignment.BottomCenter)
-                    .offset(y = (-100).dp)
-                    .background(Color(0xFF00E676).copy(alpha = 0.05f), CircleShape)
-            )
-        }
+        AnimatedBackground()
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1387,7 +1279,7 @@ fun LoaderScreen(engine: ReelsGameEngine, onLoadingComplete: () -> Unit) {
             LaunchedEffect(Unit) {
                 while (true) {
                     withFrameMillis {
-                        rotationAngle = (rotationAngle + 1.5f) % 360f
+                        rotationAngle = (rotationAngle + 2f) % 360f
                     }
                 }
             }
@@ -1410,21 +1302,21 @@ fun LoaderScreen(engine: ReelsGameEngine, onLoadingComplete: () -> Unit) {
             }
 
             Text(
-                text = "REELS CANNON",
-                fontSize = 32.sp,
+                text = stringResource(id = com.example.R.string.game_title),
+                fontSize = 36.sp,
                 fontWeight = FontWeight.Black,
-                color = Color.White,
-                letterSpacing = 2.sp,
-                textAlign = TextAlign.Center
+                color = Color(0xFFFFD600),
+                textAlign = TextAlign.Center,
+                fontFamily = VazirmatnFontFamily
             )
 
             Text(
-                text = "BOUNCE & SCORE",
+                text = stringResource(id = com.example.R.string.game_subtitle),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFF00E676),
-                letterSpacing = 4.sp,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                fontFamily = VazirmatnFontFamily
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -1432,10 +1324,10 @@ fun LoaderScreen(engine: ReelsGameEngine, onLoadingComplete: () -> Unit) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.85f)
-                    .height(16.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(7.dp))
                     .background(Color.White.copy(alpha = 0.1f))
-                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(7.dp))
             ) {
                 Box(
                     modifier = Modifier
@@ -1454,33 +1346,149 @@ fun LoaderScreen(engine: ReelsGameEngine, onLoadingComplete: () -> Unit) {
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Black,
                 color = Color.White,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                fontFamily = VazirmatnFontFamily
             )
 
             Text(
                 text = statusText,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 color = Color.LightGray.copy(alpha = 0.8f),
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                fontFamily = VazirmatnFontFamily
             )
         }
     }
 }
 
 @Composable
-fun MenuScreen(engine: ReelsGameEngine, onStartGame: () -> Unit) {
-    var selectedLevel by remember { mutableStateOf(engine.level) }
+fun AnimatedBackground() {
+    val infiniteTransition = rememberInfiniteTransition(label = "bg_anim")
+    val phase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 2f * PI.toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 10000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "phase"
+    )
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val width = size.width
+        val height = size.height
+
+        // Premium deep dark blue gradient
+        val brush = Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF0F1A24),
+                Color(0xFF142230),
+                Color(0xFF1B2E40)
+            )
+        )
+        drawRect(brush = brush)
+
+        // Floating ambient light pulses
+        val pulseY1 = height * 0.25f + sin(phase) * 60f
+        val pulseX1 = width * 0.3f + cos(phase) * 40f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF00E676).copy(alpha = 0.08f), Color.Transparent),
+                center = Offset(pulseX1, pulseY1),
+                radius = 350f
+            ),
+            radius = 350f,
+            center = Offset(pulseX1, pulseY1)
+        )
+
+        val pulseY2 = height * 0.75f - sin(phase * 1.2f) * 80f
+        val pulseX2 = width * 0.7f - cos(phase * 0.8f) * 50f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF00B0FF).copy(alpha = 0.08f), Color.Transparent),
+                center = Offset(pulseX2, pulseY2),
+                radius = 400f
+            ),
+            radius = 400f,
+            center = Offset(pulseX2, pulseY2)
+        )
+    }
+}
+
+@Composable
+fun GlowStartButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1.0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        label = "scale"
+    )
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF141E30), Color(0xFF243B55))
-                )
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+    ) {
+        Button(
+            onClick = onClick,
+            interactionSource = interactionSource,
+            modifier = Modifier
+                .fillMaxWidth(0.85f)
+                .height(60.dp)
+                .testTag("play_game_btn"),
+            shape = RoundedCornerShape(30.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF00E676),
+                contentColor = Color.Black
             ),
+            border = BorderStroke(3.dp, Color(0xFF004D40))
+        ) {
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = null,
+                modifier = Modifier.size(32.dp),
+                tint = Color.Black
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = "شروع بازی پرش",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Black,
+                fontFamily = VazirmatnFontFamily
+            )
+        }
+    }
+}
+
+@Composable
+fun MenuScreen(
+    engine: ReelsGameEngine,
+    unlockedLevel: Int,
+    bestScores: Map<Int, Int>,
+    onUnlockedLevelChanged: (Int) -> Unit,
+    onBestScoresChanged: (Map<Int, Int>) -> Unit,
+    onStartGame: () -> Unit
+) {
+    var selectedLevel by remember { mutableStateOf(engine.level) }
+    var showGuide by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val sharedPrefs = remember { context.getSharedPreferences("BounceGamePrefs", Context.MODE_PRIVATE) }
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
+        AnimatedBackground()
+
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -1489,13 +1497,13 @@ fun MenuScreen(engine: ReelsGameEngine, onStartGame: () -> Unit) {
                 .padding(24.dp)
         ) {
             Text(
-                text = "REELS CANNON",
-                fontSize = 38.sp,
+                text = stringResource(id = com.example.R.string.game_title),
+                fontSize = 36.sp,
                 fontWeight = FontWeight.Black,
                 color = Color(0xFFFFD600),
-                letterSpacing = 1.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier.padding(bottom = 8.dp),
+                fontFamily = VazirmatnFontFamily
             )
 
             Card(
@@ -1506,59 +1514,82 @@ fun MenuScreen(engine: ReelsGameEngine, onStartGame: () -> Unit) {
                 elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "CHOOSE LEVEL",
-                        fontSize = 16.sp,
+                        text = stringResource(id = com.example.R.string.menu_choose_level),
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Black,
                         color = Color.White,
-                        letterSpacing = 2.sp
+                        fontFamily = VazirmatnFontFamily
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        (1..6).forEach { lvl ->
-                            val isSelected = selectedLevel == lvl
-                            Box(
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isSelected) {
-                                            Brush.radialGradient(
-                                                colors = listOf(Color(0xFF00E676), Color(0xFF004D40))
+                        for (row in 0 until 3) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                for (col in 1..5) {
+                                    val lvl = row * 5 + col
+                                    val isSelected = selectedLevel == lvl
+                                    val isLocked = lvl > unlockedLevel
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isLocked) {
+                                                    Brush.radialGradient(
+                                                        colors = listOf(Color(0xFF37474F), Color(0xFF263238))
+                                                    )
+                                                } else if (isSelected) {
+                                                    Brush.radialGradient(
+                                                        colors = listOf(Color(0xFF00E676), Color(0xFF004D40))
+                                                    )
+                                                } else {
+                                                    Brush.radialGradient(
+                                                        colors = listOf(Color(0xFF546E7A), Color(0xFF37474F))
+                                                    )
+                                                }
+                                            )
+                                            .border(
+                                                width = 2.dp,
+                                                color = if (isSelected) Color.White else Color.Gray.copy(alpha = 0.5f),
+                                                shape = CircleShape
+                                            )
+                                            .clickable(enabled = !isLocked) {
+                                                selectedLevel = lvl
+                                                engine.level = lvl
+                                                engine.resetLevel()
+                                                GameSoundPlayer.playTone(523.25f + lvl * 30f, 100, "sine")
+                                            }
+                                            .testTag("level_select_$lvl"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isLocked) {
+                                            Icon(
+                                                imageVector = Icons.Default.Lock,
+                                                contentDescription = "Locked",
+                                                tint = Color.White.copy(alpha = 0.4f),
+                                                modifier = Modifier.size(14.dp)
                                             )
                                         } else {
-                                            Brush.radialGradient(
-                                                colors = listOf(Color(0xFF37474F), Color(0xFF212121))
+                                            Text(
+                                                text = "$lvl",
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Black,
+                                                color = Color.White,
+                                                fontFamily = VazirmatnFontFamily
                                             )
                                         }
-                                    )
-                                    .border(
-                                        width = 2.dp,
-                                        color = if (isSelected) Color.White else Color.Gray.copy(alpha = 0.5f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable {
-                                        selectedLevel = lvl
-                                        engine.level = lvl
-                                        engine.resetLevel()
-                                        GameSoundPlayer.playTone(523.25f + lvl * 50f, 100, "sine")
                                     }
-                                    .testTag("level_select_$lvl"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "$lvl",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = Color.White
-                                )
+                                }
                             }
                         }
                     }
@@ -1568,9 +1599,18 @@ fun MenuScreen(engine: ReelsGameEngine, onStartGame: () -> Unit) {
                         2 -> "🪜 آبشار زیگزاگی: سه سکوی عریض با چیدمان چپ و راست برای پرش‌های جذاب مارپیچ."
                         3 -> "↔️ رقص افقی: سه سکوی مواج با حرکت افقی نرم در جهت‌های مخالف."
                         4 -> "🌀 آسانسور آسمانی: سکوهایی با جابجایی عمودی گسترده شبیه آسانسورهای تندرو."
-                        5 -> "🪜 تار عنکبوت ضربدری: ۴ سکوی عریض و پویا با ترکیب حرکت‌های عمودی و افقی."
-                        6 -> "👹 مدار فضایی: چالش نهایی مایکرو با حرکت‌های دایره‌ای و مایل سریع!"
-                        else -> "🔥 چالش نهایی کیهانی: برای پیروزی امتیاز را به صفر برسانید!"
+                        5 -> "⚙️ پروانه‌های دورانی: اولین برخورد با سکوهای چرخشی چالش‌برانگیز."
+                        6 -> "🌬️ دالان بادگیر: پرتاب شلیک‌ها با نیروی مداوم باد جانبی."
+                        7 -> "👻 پل‌های ارواح: سکوهای جادویی که به صورت دوره‌ای ناپدید و آشکار می‌شوند."
+                        8 -> "🪐 مدار نگهبان: سکوهای متحرک دایره‌ای شکل که پیوسته در حال گردش هستند."
+                        9 -> "🥅 سبد نوسانی: هدف نهایی بازی هم شروع به حرکت افقی می‌کند!"
+                        10 -> "⛔ منطقه ممنوعه: سکوی قرمز رنگ مرگبار که شلیک‌های شما را جریمه می‌کند."
+                        11 -> "🌪️ طوفان مارپیچ: ترکیب سخت از سکوهای مداری و باد مخالف سهمگین."
+                        12 -> "🎭 سراب دوگانه: دو پلتفرم مجزا به صورت تناوبی محو می‌شوند."
+                        13 -> "⚙️ ارگ مکانیکی: سکوهای چرخنده، سبد متحرک و مین قرمز در یکجا!"
+                        14 -> "🌪️ گردباد وحشی: طوفان بسیار قدرتمند به همراه چرخش سکوهای معلق."
+                        15 -> "🏆 قهرمان نهایی پرش: چالش نهایی شامل تمام مکانیک‌های چرخشی، محو شونده و ممنوعه!"
+                        else -> "🔥 چالش نهایی رویه‌ای: مراحل نامحدود با فیزیک تصادفی و تایید شده!"
                     }
 
                     Text(
@@ -1580,80 +1620,471 @@ fun MenuScreen(engine: ReelsGameEngine, onStartGame: () -> Unit) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp)
+                            .padding(horizontal = 8.dp),
+                        fontFamily = VazirmatnFontFamily
                     )
                 }
             }
 
             Card(
                 shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = 0.3f)),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1B2A32).copy(alpha = 0.95f)),
+                border = BorderStroke(1.5.dp, Color(0xFFFFD600).copy(alpha = 0.8f)),
                 modifier = Modifier.fillMaxWidth(0.95f)
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceAround,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = stringResource(id = com.example.R.string.menu_max_progress),
+                            fontSize = 12.sp,
+                            color = Color.LightGray,
+                            fontFamily = VazirmatnFontFamily
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(id = com.example.R.string.level_label, unlockedLevel),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFFD600),
+                            fontFamily = VazirmatnFontFamily
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(40.dp)
+                            .background(Color.Gray.copy(alpha = 0.3f))
+                    )
+
+                    val bestScore = bestScores[selectedLevel] ?: 0
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = stringResource(id = com.example.R.string.menu_best_record, selectedLevel),
+                            fontSize = 12.sp,
+                            color = Color.LightGray,
+                            fontFamily = VazirmatnFontFamily
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (bestScore == 0) stringResource(id = com.example.R.string.menu_no_record) else stringResource(id = com.example.R.string.menu_shots_count, bestScore),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF00E676),
+                            fontFamily = VazirmatnFontFamily
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(0.85f),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showGuide = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp),
+                    shape = RoundedCornerShape(26.dp),
+                    border = BorderStroke(1.5.dp, Color(0xFF00B0FF)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = Color(0xFF00B0FF)
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.HelpOutline,
+                        contentDescription = stringResource(id = com.example.R.string.menu_guide),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "🎮 HOW TO PLAY",
-                        fontSize = 13.sp,
+                        text = stringResource(id = com.example.R.string.menu_guide),
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFFFD600)
+                        fontFamily = VazirmatnFontFamily
                     )
-                    Text(
-                        text = "• 👆 Drag your finger on the screen to AIM the Cannon.",
-                        fontSize = 12.sp,
-                        color = Color.LightGray
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        sharedPrefs.edit().clear().apply()
+                        onUnlockedLevelChanged(1)
+                        onBestScoresChanged((1..15).associateWith { 0 })
+                        selectedLevel = 1
+                        engine.level = 1
+                        engine.resetLevel()
+                        GameSoundPlayer.playTone(200f, 300, "square")
+                    },
+                    modifier = Modifier
+                        .weight(0.8f)
+                        .height(52.dp),
+                    shape = RoundedCornerShape(26.dp),
+                    border = BorderStroke(1.dp, Color.Red.copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = Color.Red.copy(alpha = 0.8f)
                     )
-                    Text(
-                        text = "• 💥 Click directly on the CANNON to FIRE the ball.",
-                        fontSize = 12.sp,
-                        color = Color.LightGray
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = stringResource(id = com.example.R.string.menu_reset_progress),
+                        modifier = Modifier.size(18.dp)
                     )
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "• 🔄 Hit ALL platform indicators in sequence to unlock the bucket.",
+                        text = stringResource(id = com.example.R.string.menu_reset_progress),
                         fontSize = 12.sp,
-                        color = Color.LightGray
-                    )
-                    Text(
-                        text = "• 🪣 Get sequenced balls in the bucket to count down the score from 40 to 0!",
-                        fontSize = 12.sp,
-                        color = Color.LightGray
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = VazirmatnFontFamily
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            Button(
+            GlowStartButton(
                 onClick = {
                     engine.level = selectedLevel
                     engine.resetLevel()
                     onStartGame()
                     GameSoundPlayer.playTone(880f, 200, "sine")
                 },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+
+    if (showGuide) {
+        AlertDialog(
+            onDismissRequest = { showGuide = false },
+            confirmButton = {
+                Button(
+                    onClick = { showGuide = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676))
+                ) {
+                    Text(
+                        text = stringResource(id = com.example.R.string.guide_understand),
+                        color = Color.Black,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = VazirmatnFontFamily
+                    )
+                }
+            },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Help,
+                        contentDescription = null,
+                        tint = Color(0xFFFFD600),
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = stringResource(id = com.example.R.string.guide_title),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White,
+                        fontFamily = VazirmatnFontFamily
+                    )
+                }
+            },
+            text = {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    item {
+                        GuideItem(
+                            icon = Icons.Default.AdsClick,
+                            iconColor = Color(0xFF00B0FF),
+                            title = stringResource(id = com.example.R.string.guide_aim_shoot_title),
+                            description = stringResource(id = com.example.R.string.guide_aim_shoot_desc)
+                        )
+                    }
+                    item {
+                        GuideItem(
+                            icon = Icons.Default.RadioButtonChecked,
+                            iconColor = Color(0xFFFFD600),
+                            title = stringResource(id = com.example.R.string.guide_platforms_title),
+                            description = stringResource(id = com.example.R.string.guide_platforms_desc)
+                        )
+                    }
+                    item {
+                        GuideItem(
+                            icon = Icons.Default.ShoppingBag,
+                            iconColor = Color(0xFFE040FB),
+                            title = stringResource(id = com.example.R.string.guide_basket_title),
+                            description = stringResource(id = com.example.R.string.guide_basket_desc)
+                        )
+                    }
+                    item {
+                        GuideItem(
+                            icon = Icons.Default.Cyclone,
+                            iconColor = Color(0xFFEF5350),
+                            title = stringResource(id = com.example.R.string.guide_obstacles_title),
+                            description = stringResource(id = com.example.R.string.guide_obstacles_desc)
+                        )
+                    }
+                }
+            },
+            containerColor = Color(0xFF1E2E3E),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.padding(16.dp)
+        )
+    }
+}
+
+@Composable
+fun GuideItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconColor: Color,
+    title: String,
+    description: String
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .background(iconColor.copy(alpha = 0.15f), CircleShape)
+                .border(1.dp, iconColor.copy(alpha = 0.5f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconColor,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                fontFamily = VazirmatnFontFamily
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = description,
+                fontSize = 13.sp,
+                color = Color.LightGray,
+                lineHeight = 18.sp,
+                fontFamily = VazirmatnFontFamily
+            )
+        }
+    }
+}
+
+@Composable
+fun GameOverOverlay(
+    onRetry: () -> Unit,
+    onExit: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.85f))
+            .clickable(enabled = true, onClick = {}), // consume touch events
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+            modifier = Modifier
+                .width(320.dp)
+                .padding(24.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 24.dp)
+        ) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.85f)
-                    .height(56.dp)
-                    .testTag("play_game_btn"),
-                shape = RoundedCornerShape(28.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF00E676),
-                    contentColor = Color.Black
-                ),
-                border = BorderStroke(3.dp, Color(0xFF004D40))
+                    .padding(24.dp)
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Play",
-                    modifier = Modifier.size(28.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(80.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(Color(0xFFEF5350), Color(0xFFB71C1C))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SentimentVeryDissatisfied,
+                        contentDescription = "Game Over",
+                        tint = Color.White,
+                        modifier = Modifier.size(44.dp)
+                    )
+                }
+
                 Text(
-                    text = "PLAY NOW",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Black
+                    text = "بازی تمام شد!",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Black,
+                    color = Color(0xFFEF5350),
+                    textAlign = TextAlign.Center,
+                    fontFamily = VazirmatnFontFamily
                 )
+
+                Text(
+                    text = "تمام شلیک‌ها تمام شدند اما امتیاز به صفر نرسید. دوباره شانس خود را امتحان کنید!",
+                    fontSize = 14.sp,
+                    color = Color.LightGray,
+                    textAlign = TextAlign.Center,
+                    fontFamily = VazirmatnFontFamily
+                )
+
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("retry_game_btn"),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF5350))
+                ) {
+                    Text(
+                        text = "دوباره بازی کن",
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        fontFamily = VazirmatnFontFamily
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onExit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("exit_game_btn"),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = "خروج به منو",
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = VazirmatnFontFamily
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PauseMenuOverlay(
+    onResume: () -> Unit,
+    onRestart: () -> Unit,
+    onExit: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.8f))
+            .clickable(enabled = true, onClick = {}), // consume touch events
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1B2A32)),
+            modifier = Modifier
+                .width(320.dp)
+                .padding(24.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(24.dp)
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(80.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(Color(0xFF00B0FF), Color(0xFF01579B))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Pause,
+                        contentDescription = "Paused",
+                        tint = Color.White,
+                        modifier = Modifier.size(44.dp)
+                    )
+                }
+
+                Text(
+                    text = "بازی متوقف شد",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Black,
+                    color = Color(0xFF00B0FF),
+                    textAlign = TextAlign.Center,
+                    fontFamily = VazirmatnFontFamily
+                )
+
+                Button(
+                    onClick = onResume,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("resume_game_btn"),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B0FF))
+                ) {
+                    Text(
+                        text = "ادامه بازی",
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        fontFamily = VazirmatnFontFamily
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onRestart,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("restart_level_btn"),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = "شروع مجدد مرحله",
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = VazirmatnFontFamily
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onExit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("exit_to_menu_btn"),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = "خروج به منو",
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = VazirmatnFontFamily
+                    )
+                }
             }
         }
     }
